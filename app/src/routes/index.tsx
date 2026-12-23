@@ -34,11 +34,11 @@ function Home() {
       <main className="page" id="top">
         <Hero />
         <ClientBand />
-        <Capabilities />
-        <Work />
-        <ColourwayLab />
         <Identity />
+        <Work />
         <About />
+        <Capabilities />
+        <ColourwayLab />
         <Contact />
       </main>
 

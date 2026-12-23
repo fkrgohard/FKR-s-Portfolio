@@ -83,12 +83,12 @@ export function Capabilities() {
       <div className="container">
         <div className="head">
           <h2 className="h2" id="capabilities-title">
-            One hand on the garment, one on the render.
+            Digital First, Visuals that sell.
           </h2>
           <p className="lede">
             Most fashion labels meet a 3D artist after the product is finished.
-            I work earlier: the product, the picture of it and the place it is
-            sold come out of the same build.
+            I work earlier: designing the product, the picture of it and the place it is
+            sold come out of the same process.
           </p>
         </div>
 
@@ -212,7 +212,7 @@ export function Identity() {
               Identity, then storefront
             </h2>
             <p className="lede" style={{ marginTop: 18, marginBottom: 28 }}>
-              A label can have the best product in Lagos and still lose the sale
+              A label can have the best product and still lose the sale
               on a bad product page. I build both ends.
             </p>
 

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 /**
  * One canvas, two acts.
@@ -51,46 +52,6 @@ function backdropTexture() {
   t.colorSpace = THREE.SRGBColorSpace;
   t.needsUpdate = true;
   return t;
-}
-
-function glowTexture() {
-  const c = document.createElement("canvas");
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext("2d");
-  if (!ctx) return null;
-  const r = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  r.addColorStop(0, "rgba(255,255,255,1)");
-  r.addColorStop(0.22, "rgba(255,255,255,0.55)");
-  r.addColorStop(0.6, "rgba(255,255,255,0.12)");
-  r.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = r;
-  ctx.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-function profileGeometry() {
-  const pts: THREE.Vector2[] = [
-    new THREE.Vector2(0.015, -1.52),
-    new THREE.Vector2(0.6, -1.47),
-    new THREE.Vector2(0.7, -1.22),
-    new THREE.Vector2(0.62, -0.88),
-    new THREE.Vector2(0.5, -0.52),
-    new THREE.Vector2(0.455, -0.16),
-    new THREE.Vector2(0.54, 0.22),
-    new THREE.Vector2(0.72, 0.62),
-    new THREE.Vector2(0.855, 0.96),
-    new THREE.Vector2(0.87, 1.12),
-    new THREE.Vector2(0.74, 1.26),
-    new THREE.Vector2(0.48, 1.36),
-    new THREE.Vector2(0.22, 1.42),
-    new THREE.Vector2(0.015, 1.45),
-  ];
-  const curve = new THREE.SplineCurve(pts);
-  const smooth = curve.getPoints(72);
-  return new THREE.LatheGeometry(smooth, 96);
 }
 
 function studioEnvironment(renderer: THREE.WebGLRenderer) {
@@ -190,7 +151,7 @@ export function createStage(opts: StageOptions): StageHandle {
   key.position.set(-3.6, 5.2, 4.4);
   scene.add(key);
   const rim = new THREE.DirectionalLight(0x3b7bff, 9);
-  rim.position.set(4.6, 1.4, -3.2);
+  rim.position.set(4.6, 5.4, -3.2);
   scene.add(rim);
   const fill = new THREE.DirectionalLight(0x9fb6d6, 0.55);
   fill.position.set(-5.4, -2.4, 3.6);
@@ -201,7 +162,6 @@ export function createStage(opts: StageOptions): StageHandle {
   group.rotation.z = 0.035;
   scene.add(group);
 
-  const geo = profileGeometry();
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0xdfe8f4,
     metalness: 0,
@@ -216,59 +176,89 @@ export function createStage(opts: StageOptions): StageHandle {
     attenuationDistance: 2.8,
     specularIntensity: 1,
   });
-  const body = new THREE.Mesh(geo, glassMat);
-  body.scale.set(1, 1, 0.74);
-  group.add(body);
+  // The procedural lathe body is gone. The group holds nothing until the
+  // client's own model arrives from /models/form.glb.
+  const TARGET_HEIGHT = 3.4;
+  // false = pour the studio glass over the model (old behaviour)
+  const KEEP_OWN_MATERIALS = true;
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+  let loaded: THREE.Object3D | null = null;
+
+  new GLTFLoader()
+    .loadAsync("/models/form.glb")
+    .then((gltf) => {
+      if (disposed) return;
+      const model = gltf.scene;
+
+      model.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.frustumCulled = false;
+
+        if (!KEEP_OWN_MATERIALS) {
+          mesh.material = glassMat;
+          return;
+        }
+
+        // Keep the model's own textures: just sharpen the maps and let the
+        // studio environment light them.
+        const materials = Array.isArray(mesh.material)
+          ? mesh.material
+          : [mesh.material];
+        for (const entry of materials) {
+          const mat = entry as THREE.MeshStandardMaterial;
+          if (!mat) continue;
+          mat.envMapIntensity = 1.15;
+          const textured = mat as unknown as Record<
+            string,
+            THREE.Texture | undefined
+          >;
+          for (const slot of [
+            "map",
+            "normalMap",
+            "roughnessMap",
+            "metalnessMap",
+            "emissiveMap",
+            "aoMap",
+          ]) {
+            const tex = textured[slot];
+            if (tex) {
+              tex.anisotropy = maxAniso;
+              tex.needsUpdate = true;
+            }
+          }
+          mat.needsUpdate = true;
+        }
+      });
+
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const scale = TARGET_HEIGHT / Math.max(size.x, size.y, size.z);
+      model.scale.setScalar(scale);
+      const centre = box.getCenter(new THREE.Vector3()).multiplyScalar(scale);
+      model.position.sub(centre);
+
+      group.add(model);
+      loaded = model;
+      renderer.render(scene, camera);
+      onProgress?.(1);
+    })
+    .catch((error) => {
+      // No model, no hero object: show the poster instead of an empty stage.
+      console.error("[stage] /models/form.glb failed to load", error);
+      host.style.opacity = "0";
+      document.documentElement.dataset.stage = "off";
+    });
 
   const baseAttenuation = new THREE.Color(0x2c4a7a);
   const targetAttenuation = baseAttenuation.clone();
+  const baseRim = new THREE.Color(0x3b7bff);
+  const targetRim = baseRim.clone();
 
-  // thin white measurement rings
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0.24,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const ringYs = [-0.62, 0.16, 0.92];
-  const ringR = [0.62, 0.5, 0.79];
-  const rings: THREE.Mesh[] = [];
-  ringYs.forEach((y, i) => {
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(ringR[i], 0.0045, 6, 168),
-      ringMat,
-    );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = y;
-    ring.scale.z = 0.74;
-    group.add(ring);
-    rings.push(ring);
-  });
-
-  // inner light body + glow
-  const coreMat = new THREE.MeshBasicMaterial({ color: 0x3b7bff });
-  const core = new THREE.Mesh(new THREE.SphereGeometry(0.13, 24, 24), coreMat);
-  core.position.set(0, 0.32, 0);
-  group.add(core);
-
+  // blue inner light only; the glow sprite and core sphere died with the lathe
   const coreLight = new THREE.PointLight(0x3b7bff, 14, 5, 2);
-  coreLight.position.set(0, 0.32, 0);
+  coreLight.position.set(0.9, 0.1, -0.8);
   group.add(coreLight);
-
-  const glowMap = glowTexture();
-  const glowMat = new THREE.SpriteMaterial({
-    map: glowMap ?? undefined,
-    color: 0x3b7bff,
-    transparent: true,
-    opacity: 0.55,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const glow = new THREE.Sprite(glowMat);
-  glow.scale.set(0.8, 0.8, 1);
-  glow.position.copy(core.position);
-  group.add(glow);
 
   onProgress?.(0.45);
 
@@ -359,15 +349,10 @@ export function createStage(opts: StageOptions): StageHandle {
 
     glassMat.attenuationColor.lerp(targetAttenuation, 1 - Math.exp(-dt * 3));
     const targetCore = new THREE.Color(COLORWAYS[colorway].core);
-    coreMat.color.lerp(targetCore, 1 - Math.exp(-dt * 4));
-    coreLight.color.copy(coreMat.color);
-    glowMat.color.copy(coreMat.color);
-    glowMat.opacity = 0.42 + Math.sin(t * 1.4) * 0.05;
-
-    glow.scale.setScalar(0.78 + Math.sin(t * 1.1) * 0.04);
-    rings.forEach((ring, i) => {
-      ring.rotation.z = t * (0.06 + i * 0.02) * (i % 2 === 0 ? 1 : -1);
-    });
+    coreLight.color.lerp(targetCore, 1 - Math.exp(-dt * 4));
+    if (KEEP_OWN_MATERIALS) {
+      rim.color.lerp(targetRim, 1 - Math.exp(-dt * 3));
+    }
 
     renderer.render(scene, camera);
     raf = requestAnimationFrame(paint);
@@ -455,7 +440,8 @@ export function createStage(opts: StageOptions): StageHandle {
       colorway = Math.max(0, Math.min(COLORWAYS.length - 1, index));
       const c = COLORWAYS[colorway];
       targetAttenuation.copy(baseAttenuation).lerp(new THREE.Color(c.tint), 0.55);
-      coreMat.color.setHex(c.core);
+      coreLight.color.setHex(c.core);
+      targetRim.copy(baseRim).lerp(new THREE.Color(c.core), 0.6);
       if (!running) {
         renderer.render(scene, camera);
       }
@@ -468,15 +454,29 @@ export function createStage(opts: StageOptions): StageHandle {
       ro.disconnect();
       window.removeEventListener("pointermove", onPointer);
       document.removeEventListener("visibilitychange", onVisibility);
-      geo.dispose();
+      loaded?.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        const materials = Array.isArray(mesh.material)
+          ? mesh.material
+          : [mesh.material];
+        for (const entry of materials) {
+          const mat = entry as THREE.MeshStandardMaterial;
+          if (!mat) continue;
+          const textured = mat as unknown as Record<
+            string,
+            THREE.Texture | undefined
+          >;
+          for (const slot of Object.keys(textured)) {
+            const tex = textured[slot];
+            if (tex && (tex as THREE.Texture).isTexture) tex.dispose();
+          }
+          mat.dispose();
+        }
+      });
       glassMat.dispose();
-      ringMat.dispose();
-      rings.forEach((r) => r.geometry.dispose());
-      core.geometry.dispose();
-      coreMat.dispose();
-      glowMat.dispose();
       backdropMap?.dispose();
-      glowMap?.dispose();
       (backdrop.geometry as THREE.BufferGeometry).dispose();
       (backdrop.material as THREE.Material).dispose();
       scene.environment?.dispose();
